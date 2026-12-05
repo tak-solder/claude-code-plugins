@@ -12,10 +12,10 @@
 
 ## 前提条件
 
-- [`gh`](https://cli.github.com/) がインストール済みで認証済み（`gh auth status` で確認）
+- [`gh`](https://cli.github.com/) がインストール済みで認証済み（`gh auth status` で確認）。`gh api`（REST）だけを使うため、GraphQL が使えない Claude Code のクラウドセッションでも動く
 - 対象リポジトリが GitHub 上にホストされている
 - `git` が PATH に存在する
-- `resolve-review-feedback` を使う場合: GraphQL 出力の整形に `jq` が必要
+- `jq` が PATH に存在する（PR 情報・レビュースレッドの JSON 整形に使う）
 
 ## インストール
 
@@ -34,6 +34,10 @@ GitHub リポジトリ配下で、Claude Code 内から上記のスラッシュ�
 
 ## 設計メモ
 
-- `gh api` を直接呼ぶ処理は各 skill の `scripts/` 配下のシェルスクリプトに隔離し、`Bash(gh api:*)` の広い許可を不要にしている
+- `gh api` を直接呼ぶ処理はシェルスクリプトに隔離し、`Bash(gh api:*)` の広い許可を不要にしている（共通: `scripts/`、`resolve-review-feedback` 専用: `skills/resolve-review-feedback/scripts/`）
+- GraphQL を使う `gh pr ...` / `gh repo view` は使わず、REST（`gh api repos/...`）に統一している。Claude Code のクラウドセッションは GraphQL を 403 で拒否するため。`gh run ...` は REST なのでそのまま使う
+- レビュースレッドの取得・resolve は、クラウドセッション専用の REST ルート（`pulls/{n}/ccr/review_threads` など）を先に試し、使えない環境（ローカル）では GraphQL にフォールバックする。GitHub に resolve の REST API が無いため。返信は両環境とも REST
+- スレッドは GraphQL のノード ID ではなく、先頭コメントの数値 ID（`comment_id`）で指定する
+- `reviewDecision` は各レビュアーの最新レビューからの近似値で、必須レビュー数などの保護ルールは反映しない
 - 品質チェックコマンド（lint/test/typecheck）は対象リポジトリの `CLAUDE.md` / `package.json` / `Makefile` などから推測する
 - PR タイトル・本文・コミットメッセージの言語やスタイルは、リポジトリの既存のコミット履歴・PR に追従する

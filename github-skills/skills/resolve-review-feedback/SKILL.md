@@ -2,20 +2,20 @@
 name: resolve-review-feedback
 description: ユーザーが「PR レビューに対応」「レビューコメントを潰す」「respond to PR reviews」「address review comments」「resolve review threads」と依頼したとき、または "/github-tools:resolve-review-feedback" を実行したときに使う。プルリクエストの未解決のレビュースレッドを取得してスレッドごとに対応案を提示し、ユーザーの承認後にコードを修正してコミット・プッシュする。その後、各スレッドに返信し、議論の余地が残っていないスレッドだけを resolve する（レビュアーがまだ意見を述べる可能性のあるスレッドは開いたままにする）。
 argument-hint: "[PR 番号 (任意)]"
-allowed-tools: Bash(git branch --show-current), Bash(gh pr view --json number,title,url,headRefName), Bash(gh pr view --json body:*), Bash(echo:*), Bash(bash */resolve-review-feedback/scripts/get-unresolved-comments.sh*), Bash(bash */resolve-review-feedback/scripts/reply-to-thread.sh*), Bash(bash */resolve-review-feedback/scripts/resolve-thread.sh*)
-version: 0.1.0
+allowed-tools: Bash(git branch --show-current), Bash(bash */scripts/pr-info.sh*), Bash(bash */scripts/pr-write.sh*), Bash(echo:*), Bash(bash */resolve-review-feedback/scripts/get-unresolved-comments.sh*), Bash(bash */resolve-review-feedback/scripts/reply-to-thread.sh*), Bash(bash */resolve-review-feedback/scripts/resolve-thread.sh*)
+version: 0.2.0
 ---
 
 ## Context
 
 - 現在のブランチ: !`git branch --show-current`
-- このブランチの PR: !`gh pr view --json number,title,url,headRefName 2>/dev/null || echo "no PR for current branch"`
+- このブランチの PR: !`bash ${CLAUDE_PLUGIN_ROOT}/scripts/pr-info.sh --no-body 2>/dev/null || echo "no PR for current branch"`
 
 ## Task
 
 `$ARGUMENTS` には対象 PR 番号が入る場合がある。空のときは Context にある現在ブランチの PR を対象とする（fetch スクリプトが内部で処理する）。
 
-番号が指定されている場合は、`gh pr view "$ARGUMENTS" --json number,title,url,headRefName` でその PR のブランチを確認する。`headRefName` が Context の「現在のブランチ」と異なる場合、そのまま進めると修正が別のブランチにコミット・push され、PR に入っていないコミットを挙げて「対応しました」と返信してしまう。スレッドの取得と対応方針の提示（ステップ 1〜2）は行ってよいが、ステップ 3 でコードを変更する前に、`gh pr checkout <PR 番号>` で PR のブランチに切り替えてよいかユーザーに確認する。作業ツリーに未コミットの変更がある場合は、その扱いも併せて確認する。切り替えない場合は、コード修正を伴う (a) のスレッドには返信も resolve もしない。
+番号が指定されている場合は、`bash ${CLAUDE_PLUGIN_ROOT}/scripts/pr-info.sh --no-body "$ARGUMENTS"` でその PR のブランチ（`headRefName`）を確認する。`headRefName` が Context の「現在のブランチ」と異なる場合、そのまま進めると修正が別のブランチにコミット・push され、PR に入っていないコミットを挙げて「対応しました」と返信してしまう。スレッドの取得と対応方針の提示（ステップ 1〜2）は行ってよいが、ステップ 3 でコードを変更する前に、`git fetch origin <headRefName> && git switch <headRefName>` で PR のブランチに切り替えてよいかユーザーに確認する。作業ツリーに未コミットの変更がある場合は、その扱いも併せて確認する。切り替えない場合は、コード修正を伴う (a) のスレッドには返信も resolve もしない。
 
 ### 1. 未対応レビューコメントの取得
 
@@ -27,10 +27,12 @@ bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/get-unresolved
 
 出力は未対応スレッドの JSON 配列。各要素は次のフィールドを持つ:
 
-- `thread_id` — GraphQL ノード ID（返信・resolve に使う）
+- `pr_number` — 対象 PR の番号（返信・resolve に渡す）
+- `comment_id` — スレッド先頭コメントの数値 ID（返信・resolve に使う）
+- `thread_id` — GraphQL ノード ID。GraphQL 経路（ローカル）でのみ入り、REST 経路（クラウド）では `null`。返信・resolve には使わない
 - `path`, `line`, `start_line`, `side` — コードの位置情報
 - `is_outdated` — true のとき、コメント後に該当箇所の diff が変わっている。指摘が解消されたとは限らない
-- `comments` — 古い順の配列。各コメントは `body` / `author` / `created_at` / `url` を持つ
+- `comments` — 古い順の配列。各コメントは `comment_id` / `body` / `author` / `created_at` / `url` を持つ
 
 配列が空のときは「未対応のレビューコメントは無い」と報告して終了する。
 
@@ -96,35 +98,35 @@ bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/get-unresolved
 
 逆に、コード修正なし・あるいは PR 本文の記述と無関係な微修正のみの場合はこのステップをスキップする。
 
-更新が必要なら現状の本文を取得して差分を判断（`$ARGUMENTS` が空なら `<PR_NUMBER>` を省略すると `gh` が現在ブランチの PR にフォールバックする）:
+更新が必要なら現状の本文を取得して差分を判断（`$ARGUMENTS` が空なら PR 番号を省略すると現在ブランチの PR が対象になる）:
 
 ```
-gh pr view <PR_NUMBER> --json body --jq .body
+bash ${CLAUDE_PLUGIN_ROOT}/scripts/pr-info.sh <PR_NUMBER> | jq -r .body
 ```
 
 実装に合わせて更新後の本文を作り、heredoc で渡す:
 
 ```
-gh pr edit <PR_NUMBER> --body-file - <<'EOF'
+bash ${CLAUDE_PLUGIN_ROOT}/scripts/pr-write.sh update-body <PR_NUMBER> <<'EOF'
 <更新後の本文>
 EOF
 ```
 
 スコープは「実装と説明のずれを直す」に絞り、レビュー対応で発生していない要素は触らない。
 
-なお `gh pr edit` は破壊的変更（タイトル / ラベル / assignee の書き換え）にも使えるため、`allowed-tools` には含めずユーザーの承認を都度求める設計にしている。本文以外を変更したくないという保証はユーザー承認ステップで担保する。
+なお `pr-write.sh update-body` は PR の本文以外（タイトル / ラベル / assignee）を一切変更しない。
 
 ### 7. 返信と resolve
 
-各スレッドについて順番に処理する。resolve するかは「**他レビュアーから新たな議論が出る余地があるか**」で判断する（余地なし → resolve、余地あり → open のまま）。対応区分は次の 3 つ。
+各スレッドについて順番に処理する。`<PR_NUMBER>` と `<COMMENT_ID>` は、ステップ 1 の出力のそのスレッドの `pr_number` と `comment_id` を使う。resolve するかは「**他レビュアーから新たな議論が出る余地があるか**」で判断する（余地なし → resolve、余地あり → open のまま）。対応区分は次の 3 つ。
 
 **(a) 指摘を修正した場合** — 修正内容を返信してから resolve:
 
 ```
-bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/reply-to-thread.sh "<THREAD_ID>" <<'EOF'
+bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/reply-to-thread.sh <PR_NUMBER> <COMMENT_ID> <<'EOF'
 <HASH> で対応しました。<必要なら一言補足>
 EOF
-bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/resolve-thread.sh "<THREAD_ID>"
+bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/resolve-thread.sh <PR_NUMBER> <COMMENT_ID>
 ```
 
 `<HASH>` はステップ 5 で記録した、そのスレッドの修正を含むコミットの短縮ハッシュに置き換えて書く（heredoc は `<<'EOF'` で展開されないため、変数ではなく値そのものを書く）。返信文言はリポジトリの言語に合わせる（日本語の PR なら「<HASH> で対応」、英語の PR なら「Addressed in <HASH>」）。
@@ -132,10 +134,10 @@ bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/resolve-thread
 **(b) 対応不要・議論の余地なし**（明らかな間違い / 誤解 / すでに対応済み / スコープ外など、**事実の提示で議論が終わる**ケース）— 事実を短く返信してから resolve:
 
 ```
-bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/reply-to-thread.sh "<THREAD_ID>" <<'EOF'
+bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/reply-to-thread.sh <PR_NUMBER> <COMMENT_ID> <<'EOF'
 <対応不要と判断した事実関係を 1〜2 文で>
 EOF
-bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/resolve-thread.sh "<THREAD_ID>"
+bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/resolve-thread.sh <PR_NUMBER> <COMMENT_ID>
 ```
 
 **(c) 議論の余地あり** — 返信のみにとどめ、resolve は行わない。次のようなケースが該当:
@@ -144,7 +146,7 @@ bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/resolve-thread
 - 妥当だが今回は見送り（別 PR で対応 / 優先度を下げる / 追加検討が必要 など）
 
 ```
-bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/reply-to-thread.sh "<THREAD_ID>" <<'EOF'
+bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/reply-to-thread.sh <PR_NUMBER> <COMMENT_ID> <<'EOF'
 <判断理由や見送り理由を 1〜2 文で。見送りの場合は今後の対応見込み（別 issue / 別 PR 等）も添える>
 EOF
 ```
@@ -165,18 +167,22 @@ bash ${CLAUDE_PLUGIN_ROOT}/skills/resolve-review-feedback/scripts/get-unresolved
 
 ## Scripts
 
-`scripts/` 配下のスクリプトはいずれも内部で `gh api graphql` を使う。SKILL 本体から隔離することで、`gh api:*` の広い許可をプラグインに与えずに済むようにしている。
+`scripts/` 配下のスクリプトは `gh api` を使う。SKILL 本体から隔離することで、`gh api:*` の広い許可をプラグインに与えずに済むようにしている。
+
+取得・resolve は環境に応じて経路を自動で切り替える。Claude Code のクラウドセッションでは GraphQL が 403 になるため、まず REST の `ccr/review_threads` / `ccr/comments/{id}/resolve` を試し、使えない環境（ローカルなど。この 2 つは GitHub 本体に無い）では GraphQL にフォールバックする。返信は両環境とも REST。
 
 - **`scripts/get-unresolved-comments.sh [PR_NUMBER]`** — 未対応レビュースレッドの JSON 配列を返す
-- **`scripts/reply-to-thread.sh <THREAD_ID>`** — 指定スレッドへ返信する（本文は stdin から渡す）
-- **`scripts/resolve-thread.sh <THREAD_ID>`** — 指定スレッドを resolve する
+- **`scripts/reply-to-thread.sh <PR_NUMBER> <COMMENT_ID>`** — 指定スレッドへ返信する（本文は stdin から渡す）
+- **`scripts/resolve-thread.sh <PR_NUMBER> <COMMENT_ID>`** — 指定スレッドを resolve する
+
+PR 情報の取得・本文更新は、プラグイン共通の `${CLAUDE_PLUGIN_ROOT}/scripts/pr-info.sh` / `pr-write.sh` を使う。
 
 ## Notes
 
-- `thread_id` は `PRRT_kw...` のような文字列。fetch の出力からそのまま reply / resolve に渡す
+- `comment_id` は数値。fetch の出力のスレッドの `pr_number` と `comment_id` をそのまま reply / resolve に渡す
 - outdated は「コメント後に該当箇所が変わった」という意味でしかない。無関係なリファクタで outdated になり、指摘が残っていることもあるため、必ずステップ 2 の手順で確認する
 - 返信 → resolve の順で実行すること。逆順でも動くが、GitHub UI 上で「先に resolve」のイベントが残り読みづらい
-- `addPullRequestReviewThreadReply` は対象コメントが最新コミット上に無くても動く。outdated でも返信は可能
+- 返信（REST の `comments/{id}/replies`）は対象コメントが最新コミット上に無くても動く。outdated でも返信は可能
 - `get-unresolved-comments.sh` は引数が空 (`$ARGUMENTS` が空) のときに現在ブランチの PR にフォールバックする。`bash .../get-unresolved-comments.sh ""` のように空文字列を渡しても同じ挙動になる
-- fetch スクリプトはレビュースレッドをページングしてすべて取得する。1 スレッド内のコメントは先頭 100 件までで、超えた場合は stderr に警告が出る。警告が出たらユーザーに「一部コメントが省略されている」ことを伝える
+- fetch スクリプトはレビュースレッドをすべて取得する。GraphQL 経路（ローカル）では 1 スレッド内のコメントは先頭 100 件までで、超えた場合は stderr に警告が出る。警告が出たらユーザーに「一部コメントが省略されている」ことを伝える
 - `allowed-tools` のスクリプト許可は `${CLAUDE_PLUGIN_ROOT}` を使わないパターン（`bash */resolve-review-feedback/scripts/...`）で書いている。frontmatter の許可パターンでは変数が展開されない場合でも、展開後の絶対パスで実行したコマンドに一致させるため

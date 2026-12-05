@@ -2,19 +2,19 @@
 name: pr-create
 description: ユーザーが「PR を作成」「プルリクを作る」「create a PR」「open a pull request」と依頼したとき、または "/github-tools:pr-create" を実行したときに使う。未コミットの変更をコミットしてブランチをプッシュし、gh CLI で新しいプルリクエストを作成する（既存の PR があれば更新する）。PR テンプレートの検出と Issue の紐付けも行う。
 argument-hint: "[PR タイトルやスコープのヒント (任意)]"
-allowed-tools: Bash(git branch --show-current), Bash(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name), Bash(git symbolic-ref --short refs/remotes/origin/HEAD), Bash(git status --short), Bash(git log --oneline -10), Bash(git diff --stat origin/HEAD...HEAD), Bash(git diff --stat HEAD), Bash(gh pr view --json number,url,title,body,state), Bash(find . .github docs -maxdepth 1 -type f -iname pull_request_template.md), Bash(grep .), Bash(echo:*)
-version: 0.1.0
+allowed-tools: Bash(git branch --show-current), Bash(bash */scripts/default-branch.sh*), Bash(git symbolic-ref --short refs/remotes/origin/HEAD), Bash(git status --short), Bash(git log --oneline -10), Bash(git diff --stat origin/HEAD...HEAD), Bash(git diff --stat HEAD), Bash(bash */scripts/pr-info.sh*), Bash(bash */scripts/pr-write.sh*), Bash(find . .github docs -maxdepth 1 -type f -iname pull_request_template.md), Bash(grep .), Bash(echo:*)
+version: 0.2.0
 ---
 
 ## Context
 
 - 現在のブランチ: !`git branch --show-current`
-- デフォルトブランチ: !`gh repo view --json defaultBranchRef --jq .defaultBranchRef.name 2>/dev/null || echo "?"`
+- デフォルトブランチ: !`bash ${CLAUDE_PLUGIN_ROOT}/scripts/default-branch.sh 2>/dev/null || echo "?"`
 - origin/HEAD: !`git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo "?"`
 - 作業ツリーの状態: !`git status --short`
 - このブランチの直近コミット: !`git log --oneline -10`
 - 差分の概要 (HEAD vs origin/HEAD): !`git diff --stat origin/HEAD...HEAD 2>/dev/null || git diff --stat HEAD`
-- このブランチの既存 PR: !`gh pr view --json number,url,title,body,state 2>/dev/null || echo "no PR"`
+- このブランチの既存 PR: !`bash ${CLAUDE_PLUGIN_ROOT}/scripts/pr-info.sh 2>/dev/null || echo "no PR"`
 - PR テンプレート (リポジトリ直下 / .github/ / docs/ の pull_request_template.md、大文字小文字を区別しない): !`find . .github docs -maxdepth 1 -type f -iname pull_request_template.md 2>/dev/null | grep . || echo "not found"`
 
 ## Task
@@ -69,10 +69,10 @@ upstream が未設定なら `git push --set-upstream origin <branch>`、設定�
 
 ### 4. 既存 PR の有無
 
-Context 内の `gh pr view` 結果でこのブランチに紐づく PR の有無が分かる。`gh pr view` はマージ済み・クローズ済みの PR も返すため、`state` を必ず確認する。
+Context 内の `pr-info.sh` 結果でこのブランチに紐づく PR の有無が分かる。`pr-info.sh` はマージ済み・クローズ済みの PR も返すため（open があれば open を優先）、`state` を必ず確認する。
 
-- **`state` が `OPEN` の PR が存在する** → 更新後の本文を作り、`gh pr edit --body-file -`（heredoc で渡す）で本文だけ更新する。タイトルは明確に誤っている、またはユーザー指示がある場合のみ変更する
-- **PR が無い、または `state` が `MERGED` / `CLOSED`** → タイトルと本文を作り、`gh pr create --title "<t>" --body-file -` で新しい PR を作成する。マージ済み・クローズ済みの PR は編集しない
+- **`state` が `OPEN` の PR が存在する** → 更新後の本文を作り、`bash ${CLAUDE_PLUGIN_ROOT}/scripts/pr-write.sh update-body <PR 番号>`（本文は heredoc で stdin に渡す）で本文だけ更新する。タイトルは明確に誤っている、またはユーザー指示がある場合のみ変更する
+- **PR が無い、または `state` が `MERGED` / `CLOSED`** → タイトルと本文を作り、`bash ${CLAUDE_PLUGIN_ROOT}/scripts/pr-write.sh create <デフォルトブランチ> "<t>"`（本文は heredoc で stdin に渡す。draft にするときだけ末尾に `--draft`）で新しい PR を作成する。マージ済み・クローズ済みの PR は編集しない
 
 ### 5. PR のタイトルと本文
 
@@ -89,16 +89,17 @@ Context 内の `gh pr view` 結果でこのブランチに紐づく PR の有無
 **フラグ**:
 
 - `$ARGUMENTS` で draft が明示されない限り `--draft` は付けない
-- `--reviewer` は付けない（CODEOWNERS が定義されていれば `gh pr create` が自動で割り当てる）
-- `--label` はユーザーがラベル指定した場合のみ付ける
+- レビュアーは指定しない（CODEOWNERS が定義されていれば GitHub が自動で割り当てる）
+- ラベルは付けない。ユーザーが指定した場合のみ、PR 作成後に `gh api -X POST repos/<owner>/<repo>/issues/<PR 番号>/labels -f 'labels[]=<label>'` で付ける
 
 ### 6. 結果報告
 
-PR の URL を出力する: `gh pr view --json url --jq .url`
+PR の URL を出力する（`pr-write.sh` の出力に含まれる `url`）。
 
 報告後は追加のツール呼び出しを行わずに終了する。
 
 ## Notes
 
 - 既存 PR の本文を更新するときは、テンプレートが再生成しないセクション（手動で追記された test notes など）は保持する。差分やコミットから機械的に作れる部分のみ再生成する
-- `gh pr create` は `--body` / `--body-file` を省略するとエディタが起動する。非対話で完結させるため必ず明示的に本文を渡す
+- `scripts/` は `gh api`（REST）だけを使う。`gh pr create` / `gh pr view` などの GraphQL を使うコマンドは Claude Code のクラウドセッションで 403 になるため使わない
+- `pr-write.sh` は本文が空だとエラーにする。必ず本文を stdin で渡す
