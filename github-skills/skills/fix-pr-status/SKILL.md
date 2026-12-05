@@ -3,7 +3,7 @@ name: fix-pr-status
 description: ユーザーが「PR の状況を確認」「CI 直して」「check PR status」「check CI」「fix failing CI」と依頼したとき、または "/github-tools:fix-pr-status" を実行したときに使う。プルリクエストの CI チェックとレビュー状態を確認し、失敗しているジョブをログから調査して修正案を提示する。ユーザーの承認後に修正を適用し、プロジェクトの品質チェックを実行してコミット・プッシュする。
 argument-hint: "[PR 番号 (任意)]"
 allowed-tools: Bash(git branch --show-current), Bash(bash */scripts/pr-info.sh*), Bash(bash */scripts/pr-checks.sh*), Bash(echo:*)
-version: 0.2.0
+version: 0.2.1
 ---
 
 ## Context
@@ -90,3 +90,4 @@ push したばかりだと CI が再起動するため、直後の状態は pend
 - `gh run view --log-failed` は比較的新しい gh で利用可能。古い場合は `--log` で全体を取得して grep する
 - matrix ビルドで複数ジョブが失敗している場合は、`gh run view <run-id> --job <job-id> --log` で各ジョブのログを個別に取得する
 - 失敗が非決定的（flaky テスト）と判断したら、コードを修正するのではなく `gh run rerun <run-id> --failed` での再実行をユーザーに提案する
+- Claude Code のクラウドセッションでは `gh run rerun` が `Resource not accessible by integration` で拒否されるため、Claude 自身は再実行できない。その場合は、GitHub の画面（Actions の "Re-run failed jobs"）からユーザーに再実行してもらうよう案内する
