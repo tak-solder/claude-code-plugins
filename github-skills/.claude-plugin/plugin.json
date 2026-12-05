@@ -1,0 +1,9 @@
+{
+  "name": "github-tools",
+  "version": "0.1.0",
+  "description": "GitHubでの開発で使うツール集",
+  "author": {
+    "name": "tak-solder"
+  },
+  "keywords": ["github", "pull-request", "gh", "code-review", "workflow"]
+}
