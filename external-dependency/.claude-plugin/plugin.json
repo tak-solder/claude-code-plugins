@@ -1,0 +1,8 @@
+{
+  "name": "external-dependency",
+  "version": "1.0.0",
+  "description": "外部パッケージや GitHub Actions の外部アクションを安全に追加するためのスキル",
+  "author": {
+    "name": "tak-solder"
+  }
+}
