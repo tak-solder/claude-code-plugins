@@ -20,6 +20,11 @@
       "name": "private-actions-cost-reduction",
       "source": "./private-actions-cost-reduction",
       "description": "プライベートリポジトリの GitHub Actions の実行コストを下げるためのルールと改善コマンド"
+    },
+    {
+      "name": "github-tools",
+      "source": "./github-skills",
+      "description": "gh CLI を使った GitHub の Pull Request ワークフロー（PR 作成・CI 確認・レビュー対応）を効率化するプラグイン"
     }
   ]
 }
