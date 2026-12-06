@@ -1,6 +1,6 @@
 ---
 name: use-external-actions
-description: GitHub Actions のワークフロー(.github/workflows/*.yml)やコンポジットアクション(action.yml)を書くときに必ず使うこと。「ワークフローを作って」「CI を追加して」「GitHub Actions で〇〇して」「ワークフローを修正して」「actions/checkout を使って」「setup-node を追加して」「このアクションを入れて」など、ワークフローの新規作成・編集や、外部のアクション・再利用可能ワークフローを `uses:` で使う作業全般で発動する。ワークフローを書き始める前に必ず参照し、コミットSHAでの固定・バージョン選定方針・ライセンス確認・サプライチェーン攻撃対策を確認する。
+description: GitHub Actions のワークフロー(.github/workflows/*.yml / *.yaml)やコンポジットアクション(action.yml / action.yaml)を書くときに必ず使うこと。「ワークフローを作って」「CI を追加して」「GitHub Actions で〇〇して」「ワークフローを修正して」「actions/checkout を使って」「setup-node を追加して」「このアクションを入れて」など、ワークフローの新規作成・編集や、外部のアクション・再利用可能ワークフローを `uses:` で使う作業全般で発動する。ワークフローを書き始める前に必ず参照し、コミットSHAでの固定・バージョン選定方針・ライセンス確認・サプライチェーン攻撃対策を確認する。
 ---
 
 # GitHub Actions の外部アクションの利用
@@ -18,12 +18,14 @@ description: GitHub Actions のワークフロー(.github/workflows/*.yml)やコ
 `uses:` の参照はタグやブランチではなく、フル長(40文字)のコミットSHAで固定し、行末のコメントに対応するパッチバージョンを書く。
 
 ```yaml
-- uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+- uses: <owner>/<repo>@<40文字のコミットSHA> # vX.Y.Z
 ```
 
 タグやブランチは後から別のコミットに付け替えられるため、アクションのリポジトリが乗っ取られた場合に、悪意あるコードがそのままワークフローで実行されてしまう。コミットSHAであれば内容が変わらない。コメントのバージョンは、人が読んだときや Dependabot・Renovate が更新するときの手がかりになる。
 
 再利用可能ワークフロー(`uses: <owner>/<repo>/.github/workflows/<file>.yml@<ref>`)も同様にコミットSHAで固定する。Docker イメージを直接使う場合(`uses: docker://<image>`)は、ダイジェスト(`@sha256:...`)で固定する。
+
+コミットSHAは推測や記憶で書かず、必ずその場で `gh api` で調べる。`gh api` に渡すのは `uses:` の値の先頭2つ(`<owner>/<repo>`)だけで、それより後ろのパス(`github/codeql-action/init` の `init` や、再利用可能ワークフローの `.github/workflows/<file>.yml`)は含めない。
 
 ### 既存の固定されていない参照
 
@@ -47,19 +49,27 @@ description: GitHub Actions のワークフロー(.github/workflows/*.yml)やコ
 
 新しく追加するアクションは、特別な理由がない限り、その時点での最新リリースを使う。既存のアクションのバージョンは、ユーザーから依頼された場合を除いて上げない。古いバージョンに固定し続けると、既知の脆弱性や不具合が直っていないバージョンや、非推奨になったランタイム(古い Node.js など)で動くバージョンを使い続けることになりがちなので、基本方針は「最新を追う」ほうが安全側に倒れる。特定のバージョンに固定するのは、セキュリティ上の懸念や互換性の問題がある場合に限る。
 
-ただし、リポジトリでクールダウン期間(公開直後のバージョンを一定期間更新対象から外す設定)が有効になっている場合は、その設定に従う。例えば `.github/dependabot.yml` の `package-ecosystem: github-actions` の `cooldown`、Renovate の `minimumReleaseAge` がこれにあたる。公開直後のバージョンには悪意あるコードが混入するサプライチェーン攻撃のリスクがあるため、クールダウン設定はそのリスクを下げるための安全装置であり、最新版を優先する方針よりも優先する。クールダウン期間内のリリースしかない場合は、期間を過ぎている中で最も新しいリリースを使う。
+ただし、リポジトリでクールダウン期間(公開直後のバージョンを一定期間更新対象から外す設定)が有効になっている場合は、その設定に従う。例えば `.github/dependabot.yml` の `package-ecosystem: github-actions` の `cooldown`、Renovate の `minimumReleaseAge` がこれにあたる。公開直後のバージョンには悪意あるコードが混入するサプライチェーン攻撃のリスクがあるため、クールダウン設定はそのリスクを下げるための安全装置であり、最新版を優先する方針よりも優先する。最新リリースがクールダウン期間内の場合は、期間を過ぎている中で最も新しいリリースを使う。期間を過ぎたリリースが1つもない場合は、ユーザーに確認する。
 
 ### 最新リリースとコミットSHAの調べ方
 
-コミットSHAは推測や記憶で書かず、必ずその場で調べる。
-
-1. リリースの一覧と公開日を確認する。
+1. 最新リリースと公開日を確認する。プレリリースと下書きは除かれる。
 
    ```bash
-   gh api repos/<owner>/<repo>/releases --jq '.[] | select(.prerelease | not) | [.tag_name, .published_at] | @tsv' | head
+   gh api repos/<owner>/<repo>/releases/latest --jq '[.tag_name, .published_at] | @tsv'
    ```
 
-   リリースを作っていないリポジトリでは、タグの一覧(`gh api repos/<owner>/<repo>/tags --jq '.[].name'`)から判断する。
+   クールダウン期間のために以前のリリースから選ぶ場合は、プレリリースと下書きを除いた一覧を取得し、期間を過ぎたものの中からバージョン番号が最も大きいものを選ぶ。一覧は作成日順で、バージョン順ではない(旧系列の修正版が新しい系列より後に出ていることがある)。
+
+   ```bash
+   gh api repos/<owner>/<repo>/releases --paginate --jq '.[] | select((.prerelease or .draft) | not) | [.tag_name, .published_at] | @tsv'
+   ```
+
+   リリースを作っていないリポジトリでは、タグの一覧をバージョン順に並べて判断する。タグの日付は、そのタグのコミット日時(`gh api repos/<owner>/<repo>/commits/<tag> --jq .commit.committer.date`)で確認する。
+
+   ```bash
+   gh api repos/<owner>/<repo>/tags --paginate --jq '.[].name' | sort -V | tail
+   ```
 
 2. 使うタグのコミットSHAを取得する。注釈付きタグでもコミットSHAに解決される。
 
