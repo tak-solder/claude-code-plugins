@@ -25,6 +25,11 @@
       "name": "github-tools",
       "source": "./github-skills",
       "description": "gh CLI を使った GitHub の Pull Request ワークフロー（PR 作成・CI 確認・レビュー対応）を効率化するプラグイン"
+    },
+    {
+      "name": "external-dependency",
+      "source": "./external-dependency",
+      "description": "外部パッケージや GitHub Actions の外部アクションを安全に追加するためのスキル"
     }
   ]
 }
