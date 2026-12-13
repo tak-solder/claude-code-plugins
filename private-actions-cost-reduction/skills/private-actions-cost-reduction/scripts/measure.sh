@@ -3,6 +3,7 @@
 #
 # 使い方:
 #   measure.sh usage [days]                        直近 days 日（既定 30）のワークフロー別の実行回数・課金分数・費用
+#   measure.sh breakdown [days]                    直近 days 日（既定 30）の課金分数・費用を、イベント × 実行の結果（cancelled など）で分ける
 #   measure.sh baseline <workflow> [branch] [n]    指定ブランチ（既定: デフォルトブランチ）の直近 n 回（既定 5、最大 100）の成功した実行
 #   measure.sh sha <commit-sha> [workflow]         指定コミットで動いた実行（workflow を省略すると全ワークフロー）
 #
@@ -37,14 +38,14 @@ PRICE_AWK='
   }
 '
 
-# 実行一覧を検索し、"id<TAB>status<TAB>path" を出力する。$1 はクエリ文字列（例: head_sha=...）。
+# 実行一覧を検索し、"id<TAB>status<TAB>path<TAB>event<TAB>conclusion" を出力する。$1 はクエリ文字列（例: head_sha=...）。
 # 全ページを取得する。検索結果が上限を超える場合は終了コード 3 で終了する。
 list_runs() {
   local query="$1" page=1 out total
   while :; do
     out=$(gh api "repos/$REPO/actions/runs?$query&per_page=$PER_PAGE&page=$page" --jq '
       "#TOTAL\t\(.total_count)",
-      (.workflow_runs[] | [(.id | tostring), .status, .path] | @tsv)')
+      (.workflow_runs[] | [(.id | tostring), .status, .path, .event, (.conclusion // "")] | @tsv)')
     total=$(printf '%s\n' "$out" | awk -F'\t' '$1 == "#TOTAL" { print $2 }')
     if [ "${total:-0}" -gt "$SEARCH_LIMIT" ]; then
       echo "実行一覧の検索結果が上限（$SEARCH_LIMIT 件）を超えています（$query: $total 件）。期間などを絞ってください。" >&2
@@ -58,6 +59,7 @@ list_runs() {
 
 # ジョブ一覧を TSV（workflow, job, seconds, label, conclusion, run_id#attempt）で出力する。
 # - filter=all で再実行前の試行（attempt）のジョブも含める（どの試行も課金されるため）
+# - ランナーが割り当てられなかったジョブ（skipped や、始まる前にキャンセルされたもの）は課金されないので除く
 # - 大きなマトリクスでも漏れないよう全ページを取得する
 #   （--paginate は環境によって Link ヘッダの URL を辿れないことがあるため、page を自前で進める）
 jobs_of_run() {
@@ -66,7 +68,7 @@ jobs_of_run() {
     out=$(gh api "repos/$REPO/actions/runs/$1/jobs?filter=all&per_page=$PER_PAGE&page=$page" --jq '
       "#TOTAL\t\(.total_count)",
       (.jobs[]
-        | select(.started_at != null and .completed_at != null)
+        | select(.started_at != null and .completed_at != null and (.runner_name // "") != "")
         | [.workflow_name, .name,
            (((.completed_at | fromdate) - (.started_at | fromdate)) | tostring),
            (.labels | join(",")), (.conclusion // ""), "\(.run_id)#\(.run_attempt // 1)"]
@@ -123,9 +125,38 @@ case "$cmd" in
       END {
         for (k in n) {
           cost = (k in unk) ? "?" : sprintf("$%.2f", c[k])
-          printf "%s\t回数=%d\t平均=%.0fs\t課金合計=%dmin\t費用合計=%s\n", k, n[k], s[k] / n[k], m[k], cost
+          printf "%d\t%s\t回数=%d\t平均=%.0fs\t課金合計=%dmin\t費用合計=%s\n", m[k], k, n[k], s[k] / n[k], m[k], cost
         }
-      }' "$tmp" | sort -t$'\t' -k4 -r
+      }' "$tmp" | sort -t$'\t' -k1,1nr | cut -f2-
+    ;;
+  breakdown)
+    days="${2:-30}"
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp"' EXIT
+    # usage と同じく 1 日ずつ検索し、ジョブの行の先頭に「イベント / 実行の結果」を付ける
+    for i in $(seq "$days" -1 0); do
+      day=$(date -u -d "-${i} days" +%Y-%m-%d 2>/dev/null || date -u -v-"${i}"d +%Y-%m-%d)
+      list_runs "created=$day" | while IFS=$'\t' read -r id _status _path event conclusion; do
+        jobs_of_run "$id" | awk -F'\t' -v k="$event / ${conclusion:-in_progress}" -v OFS='\t' '{ print k, $0 }'
+      done >> "$tmp"
+    done
+    since=$(date -u -d "-${days} days" +%Y-%m-%d 2>/dev/null || date -u -v-"${days}"d +%Y-%m-%d)
+    echo "対象: $REPO（$since 以降）"
+    echo "列: イベント / 実行の結果、実行の数、ジョブの数、課金合計、費用合計、課金の割合"
+    awk -F'\t' "$PRICE_AWK"'
+      {
+        # $1 = イベント / 実行の結果、$2〜 = jobs_of_run の列（workflow, job, seconds, label, conclusion, run#attempt）
+        sec = $4 + 0; min = int((sec + 59) / 60); if (min < 1) min = 1
+        k = $1; jobs[k]++; m[k] += min; tm += min
+        split($7, r, "#"); if (!((k, r[1]) in seen)) { seen[k, r[1]] = 1; runs[k]++ }
+        p = price($5); if (p >= 0) c[k] += min * p; else unk[k] = 1
+      }
+      END {
+        for (k in jobs) {
+          cost = (k in unk) ? sprintf("$%.2f + ?", c[k]) : sprintf("$%.2f", c[k])
+          printf "%d\t%s\t実行=%d\tジョブ=%d\t課金合計=%dmin\t費用合計=%s\t割合=%.0f%%\n", m[k], k, runs[k], jobs[k], m[k], cost, (tm > 0 ? 100 * m[k] / tm : 0)
+        }
+      }' "$tmp" | sort -t$'\t' -k1,1nr | cut -f2-
     ;;
   baseline)
     wf="${2:?ワークフローのファイル名を指定してください}"
